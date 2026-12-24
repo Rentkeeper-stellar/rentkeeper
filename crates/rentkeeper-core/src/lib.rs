@@ -5,7 +5,9 @@
 //! keys, configuration, and the Stellar RPC client.
 
 mod error;
+pub mod keys;
 pub mod network;
 pub mod ttl;
 
 pub use error::Error;
+pub use stellar_xdr as xdr;

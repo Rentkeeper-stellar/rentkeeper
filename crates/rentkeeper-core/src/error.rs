@@ -8,4 +8,13 @@ pub enum Error {
 
     #[error("no {field} for this network: {hint}")]
     MissingNetworkField { field: &'static str, hint: String },
+
+    #[error("`{0}` is not a contract address (expected a C... strkey)")]
+    InvalidContractId(String),
+
+    #[error("invalid storage key: {0}")]
+    InvalidKey(String),
+
+    #[error("RPC error: {0}")]
+    Rpc(String),
 }
