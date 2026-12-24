@@ -2,9 +2,9 @@
 
 Keep your Soroban contract's state alive.
 
-Rentkeeper watches the storage of your Soroban contracts, tells you which entries are close to being archived, and (soon) extends them for you before they expire. You say which contracts and keys matter and how much you are willing to spend; Rentkeeper does the rest.
+Rentkeeper watches the storage of your Soroban contracts, tells you which entries are close to being archived, and extends them for you before they expire. You say which contracts and keys matter and how much you are willing to spend; Rentkeeper does the rest.
 
-> **Status:** early. `status` and `check` work today. `extend`, `restore`, fee budgets and alerts are being built now; see the [roadmap](#roadmap).
+> **Status:** early. `status`, `check` and `extend` work today. `restore` and alerts are being built now; see the [roadmap](#roadmap).
 
 ## Why
 
@@ -20,7 +20,7 @@ Anyone can pay to extend an entry's TTL from outside the contract, so a keeper n
 |---|---|---|
 | `status` | Shows each entry's expiry ledger, ledgers left, rough time left and state | works |
 | `check` | Same as `status`, exits with code 2 if anything needs attention | works |
-| `extend` | Plans, simulates and submits TTL extensions, dry run by default | in progress |
+| `extend` | Plans, simulates and submits TTL extensions within a fee cap, dry run by default | works |
 | `restore` | Restores archived persistent entries and instances | planned |
 | `discover` | Finds the keys a contract uses from its recent transactions | planned |
 | `watch` | Runs on a schedule and sends webhook alerts | planned |
@@ -95,6 +95,44 @@ rentkeeper check  --config rentkeeper.toml          # exit 2 if anything needs a
 
 `--network` takes `testnet` (the default), `futurenet`, `mainnet` or `local` (the `stellar/quickstart` image). Mainnet has no single public RPC, so pass `--rpc-url` for it. Every flag can also be set with an environment variable: `RENTKEEPER_NETWORK`, `RENTKEEPER_RPC_URL` and `RENTKEEPER_NETWORK_PASSPHRASE`.
 
+### Extending
+
+`extend` is a dry run unless you pass `--yes`. It lists the due entries, groups them into transactions, and, once it knows your fee account, simulates each one to show the fee.
+
+```bash
+# See the plan and fees without sending anything
+rentkeeper extend --config rentkeeper.toml --fee-account G...
+
+# Send it. The secret comes from an environment variable, never a flag.
+export RENTKEEPER_SECRET=S...
+rentkeeper extend --config rentkeeper.toml --yes
+```
+
+```
+Plan: 1 transaction extending 2 entries (1 healthy, 1 skipped)
+
+  1. extend to 518400 ledgers (~30d 0h): my-contract/wasm:5a1f02c4.., my-contract/Admin
+     fee 0.0061234 XLM
+
+Skipped:
+  CDLZ…TQX4 Counter: not found; check the key and durability
+
+Total fee: 0.0061234 XLM (cap 5 XLM)
+
+Dry run: nothing was sent. Run again with --yes to submit.
+```
+
+(The numbers above are illustrative.)
+
+Set `max_fee_per_run_xlm` in the config, or pass `--max-fee-xlm`, to cap what one run may spend. A plan over the cap sends nothing and exits with code 3. Archived entries are skipped, because extending can't bring them back; they need a restore.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done, or nothing to do |
+| 1 | Error |
+| 2 | `check` found entries that need attention |
+| 3 | `extend` plan is over the fee cap |
+
 ### Using `check` in CI
 
 ```yaml
@@ -111,13 +149,13 @@ The job fails when anything is due, archived or missing, so you hear about it be
 3. It reads the Wasm hash from each instance and fetches that code entry in a second round.
 4. Each entry is compared with the current ledger and your threshold.
 
-`extend` will add the next steps: group due entries into as few transactions as resource limits allow, simulate them to get the fee, stop if the total is over your budget, and only submit with `--yes`.
+5. `extend` groups due entries by their extend-to value into `ExtendFootprintTTL` transactions of up to 20 keys, simulates each one for its resources and fee, stops if the total is over your cap, and only with `--yes` signs, submits and waits for each one in turn.
 
 Learn more in [docs/ttl-explained.md](docs/ttl-explained.md).
 
 ## Security
 
-Rentkeeper only ever needs a fee-paying account, never a contract admin key. When `extend` lands, use a dedicated account with a small balance, and pass its secret through an environment variable. Never put a secret in `rentkeeper.toml`. See [SECURITY.md](SECURITY.md).
+Rentkeeper only ever needs a fee-paying account, never a contract admin key. Use a dedicated account with a small balance, and pass its secret through the `RENTKEEPER_SECRET` environment variable (or another one named with `--secret-env`). Never put a secret in `rentkeeper.toml`. See [SECURITY.md](SECURITY.md).
 
 ## Roadmap
 
@@ -125,8 +163,8 @@ Rentkeeper only ever needs a fee-paying account, never a contract admin key. Whe
 - [x] `rentkeeper.toml` with validation
 - [x] Stellar RPC client
 - [x] `status` and `check`, table and JSON output
-- [ ] `extend`: build, simulate and submit TTL extensions, dry run by default
-- [ ] Fee budget per run
+- [x] `extend`: build, simulate and submit TTL extensions, dry run by default
+- [x] Fee cap per run
 - [ ] `restore` for archived entries and instances
 - [ ] Webhook alerts and `watch` mode
 - [ ] GitHub Action
