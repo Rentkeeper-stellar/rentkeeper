@@ -38,7 +38,7 @@ Each entry is reported as `ok`, `due` (at or under your threshold), `archived` (
 From source, with Rust 1.87 or newer:
 
 ```bash
-git clone <this repo>
+git clone https://github.com/rentkeeper-stellar/rentkeeper
 cd rentkeeper
 cargo install --path crates/rentkeeper-cli
 ```
