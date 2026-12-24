@@ -21,6 +21,22 @@ pub enum Error {
     #[error("fee account: {0}")]
     Key(String),
 
+    #[error("plan: {0}")]
+    Plan(String),
+
+    #[error(
+        "this run would cost {} stroops, over the cap of {} stroops",
+        total_stroops,
+        cap_stroops
+    )]
+    OverBudget {
+        total_stroops: i64,
+        cap_stroops: i64,
+    },
+
+    #[error("submit: {0}")]
+    Submit(String),
+
     #[error("RPC error: {0}")]
     Rpc(String),
 }
