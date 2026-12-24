@@ -1,6 +1,8 @@
 //! Plain-text rendering of a status report.
 
+use rentkeeper_core::extend::{format_xlm, ExtendPlan};
 use rentkeeper_core::inspect::{EntryStatus, Report};
+use rentkeeper_core::ttl::humanize_ledgers;
 
 /// `CABC…WXYZ` for long contract addresses.
 pub fn short_id(id: &str) -> String {
@@ -108,6 +110,64 @@ pub fn summary(report: &Report) -> String {
     )
 }
 
+/// A numbered list of planned transactions, skipped entries and the total fee.
+pub fn plan(plan: &ExtendPlan, cap_xlm: Option<f64>) -> String {
+    let mut out = String::new();
+    if plan.is_empty() {
+        out.push_str(&format!(
+            "Nothing to extend: {} healthy, {} skipped.\n",
+            plan.healthy,
+            plan.skipped.len()
+        ));
+    } else {
+        let n = plan.transactions.len();
+        out.push_str(&format!(
+            "Plan: {n} transaction{} extending {} entr{} ({} healthy, {} skipped)\n\n",
+            if n == 1 { "" } else { "s" },
+            plan.entry_count(),
+            if plan.entry_count() == 1 { "y" } else { "ies" },
+            plan.healthy,
+            plan.skipped.len()
+        ));
+        for (i, t) in plan.transactions.iter().enumerate() {
+            out.push_str(&format!(
+                "{:>3}. extend to {} ledgers (~{}): {}\n",
+                i + 1,
+                t.extend_to_ledgers,
+                humanize_ledgers(t.extend_to_ledgers),
+                t.entries.join(", ")
+            ));
+            if let Some(fee) = t.total_fee_stroops {
+                out.push_str(&format!("     fee {}\n", format_xlm(fee)));
+            }
+            if let Some(hash) = &t.hash {
+                out.push_str(&format!(
+                    "     tx {hash} {}\n",
+                    t.status.as_deref().unwrap_or("not sent")
+                ));
+            }
+        }
+    }
+    if !plan.skipped.is_empty() {
+        out.push_str("\nSkipped:\n");
+        for s in &plan.skipped {
+            out.push_str(&format!(
+                "  {} {}: {}\n",
+                short_id(&s.contract),
+                s.label,
+                s.reason
+            ));
+        }
+    }
+    if let Some(total) = plan.total_fee_stroops().filter(|_| !plan.is_empty()) {
+        let cap = cap_xlm
+            .map(|c| format!(" (cap {c} XLM)"))
+            .unwrap_or_else(|| " (no cap set)".into());
+        out.push_str(&format!("\nTotal fee: {}{cap}\n", format_xlm(total)));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +219,48 @@ mod tests {
         assert!(out.contains("CAAA…BSC4  Admin"));
         assert!(out.contains("17280 (~1d 0h)"));
         assert!(out.ends_with("2 of 3 entries need attention: 1 due for extension, 1 missing.\n"));
+    }
+
+    #[test]
+    fn plan_lists_transactions_fees_and_skips() {
+        use rentkeeper_core::extend::{PlannedTx, Skipped};
+        let p = ExtendPlan {
+            healthy: 1,
+            transactions: vec![PlannedTx {
+                extend_to_ledgers: 518_400,
+                entries: vec!["vault/Admin".into(), "vault/Counter".into()],
+                keys: vec![instance_key(&ContractId(Hash([1; 32])))],
+                resource_fee_stroops: Some(50_000),
+                total_fee_stroops: Some(50_100),
+                soroban_data: None,
+                hash: None,
+                status: None,
+            }],
+            skipped: vec![Skipped {
+                contract: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4".into(),
+                label: "Old".into(),
+                state: TtlState::Archived,
+                reason: "archived".into(),
+            }],
+        };
+        let out = plan(&p, Some(5.0));
+        assert!(
+            out.contains("1. extend to 518400 ledgers (~30d 0h): vault/Admin, vault/Counter"),
+            "{out}"
+        );
+        assert!(out.contains("fee 0.0050100 XLM"));
+        assert!(out.contains("CAAA…BSC4 Old: archived"));
+        assert!(out.contains("Total fee: 0.0050100 XLM (cap 5 XLM)"));
+    }
+
+    #[test]
+    fn empty_plan_says_nothing_to_do() {
+        let p = ExtendPlan {
+            healthy: 3,
+            transactions: vec![],
+            skipped: vec![],
+        };
+        assert_eq!(plan(&p, None), "Nothing to extend: 3 healthy, 0 skipped.\n");
     }
 
     #[test]

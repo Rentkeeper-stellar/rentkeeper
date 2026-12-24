@@ -6,10 +6,12 @@ use std::process::ExitCode;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use rentkeeper_core::config::{Config, Policy, Target, TargetKey};
+use rentkeeper_core::extend::{self, Polling};
 use rentkeeper_core::inspect::{inspect, Report};
 use rentkeeper_core::keys::{self, Durability};
 use rentkeeper_core::network::{self, Network};
 use rentkeeper_core::rpc::HttpRpc;
+use rentkeeper_core::signer::{self, Signer};
 use rentkeeper_core::ttl::days_to_ledgers;
 
 /// Keep Soroban contract storage alive.
@@ -30,6 +32,34 @@ enum Command {
     /// Like status, but exit with code 2 when anything is due, archived or
     /// missing. Handy in cron jobs and CI.
     Check(StatusArgs),
+    /// Extend every due entry. Plans and simulates only, unless --yes.
+    ///
+    /// Exit codes: 0 done (or nothing to do), 1 error, 3 over the fee cap.
+    Extend(ExtendArgs),
+}
+
+#[derive(Args, Debug)]
+struct ExtendArgs {
+    #[command(flatten)]
+    source: Source,
+    #[command(flatten)]
+    net: NetArgs,
+    /// Sign and submit. Without this, nothing is sent.
+    #[arg(long)]
+    yes: bool,
+    /// Environment variable that holds the fee account's S... secret.
+    /// The secret is never read from a flag or the config file.
+    #[arg(long, default_value = "RENTKEEPER_SECRET")]
+    secret_env: String,
+    /// Fee account address (G...), to see fees in a dry run without a secret.
+    #[arg(long)]
+    fee_account: Option<String>,
+    /// The most this run may spend, in XLM. Overrides max_fee_per_run_xlm.
+    #[arg(long)]
+    max_fee_xlm: Option<f64>,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -115,7 +145,111 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 ExitCode::from(2)
             })
         }
+        Command::Extend(args) => run_extend(args),
     }
+}
+
+/// Exit code when a plan costs more than the fee cap.
+const EXIT_OVER_BUDGET: u8 = 3;
+
+fn run_extend(args: ExtendArgs) -> Result<ExitCode> {
+    let (targets, config) = targets_from(&args.source)?;
+    let network = resolve_network(&args.net, config.as_ref())?;
+    let rpc = HttpRpc::new(&network.rpc_url);
+    let report = inspect(&rpc, &targets).context("could not read entries from RPC")?;
+    let mut plan = extend::plan(&report);
+
+    let signer = match std::env::var(&args.secret_env) {
+        Ok(secret) if !secret.trim().is_empty() => Some(Signer::from_secret(&secret)?),
+        _ => None,
+    };
+    if args.yes && signer.is_none() {
+        bail!(
+            "--yes needs the fee account's secret in ${}; nothing was sent",
+            args.secret_env
+        );
+    }
+    let fee_account = match (&signer, &args.fee_account) {
+        (Some(s), _) => Some(s.public_key()),
+        (None, Some(addr)) => Some(signer::parse_public_key(addr)?),
+        (None, None) => None,
+    };
+    let cap = args
+        .max_fee_xlm
+        .or_else(|| config.as_ref().and_then(|c| c.max_fee_per_run_xlm));
+
+    if plan.is_empty() {
+        print_plan(&plan, cap, args.json, None)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(source) = fee_account else {
+        print_plan(
+            &plan,
+            cap,
+            args.json,
+            Some(&format!(
+                "Fees not simulated: set ${} or pass --fee-account G... to see them.",
+                args.secret_env
+            )),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    };
+
+    extend::simulate(&mut plan, &rpc, source).context("simulation failed")?;
+    if let Err(err) = extend::check_budget(&plan, cap) {
+        print_plan(&plan, cap, args.json, Some("Nothing was sent."))?;
+        eprintln!("error: {err}");
+        return Ok(ExitCode::from(EXIT_OVER_BUDGET));
+    }
+
+    let Some(signer) = signer.filter(|_| args.yes) else {
+        print_plan(
+            &plan,
+            cap,
+            args.json,
+            Some("Dry run: nothing was sent. Run again with --yes to submit."),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    };
+
+    let result = extend::submit(
+        &mut plan,
+        &rpc,
+        &signer,
+        &network.passphrase,
+        Polling::default(),
+    );
+    match result {
+        Ok(()) => {
+            print_plan(&plan, cap, args.json, Some("All transactions succeeded."))?;
+            if !args.json {
+                let after = inspect(&rpc, &targets).context("could not read entries back")?;
+                println!("\n{}", render::summary(&after));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(err) => {
+            print_plan(&plan, cap, args.json, None)?;
+            Err(err.into())
+        }
+    }
+}
+
+fn print_plan(
+    plan: &extend::ExtendPlan,
+    cap: Option<f64>,
+    json: bool,
+    note: Option<&str>,
+) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(plan)?);
+    } else {
+        print!("{}", render::plan(plan, cap));
+        if let Some(note) = note {
+            println!("\n{note}");
+        }
+    }
+    Ok(())
 }
 
 fn load_report(args: &StatusArgs) -> Result<(Report, Network)> {
