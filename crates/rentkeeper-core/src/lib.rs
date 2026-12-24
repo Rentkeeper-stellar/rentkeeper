@@ -6,6 +6,7 @@
 
 pub mod config;
 mod error;
+pub mod inspect;
 pub mod keys;
 pub mod mock;
 pub mod network;
