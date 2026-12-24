@@ -7,7 +7,9 @@
 pub mod config;
 mod error;
 pub mod keys;
+pub mod mock;
 pub mod network;
+pub mod rpc;
 pub mod ttl;
 
 pub use error::Error;
