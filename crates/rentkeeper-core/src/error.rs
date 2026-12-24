@@ -18,6 +18,9 @@ pub enum Error {
     #[error("config: {0}")]
     Config(String),
 
+    #[error("fee account: {0}")]
+    Key(String),
+
     #[error("RPC error: {0}")]
     Rpc(String),
 }
