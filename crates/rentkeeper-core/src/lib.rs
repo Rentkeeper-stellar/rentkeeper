@@ -1,1 +1,11 @@
+//! Core library for Rentkeeper.
+//!
+//! Rentkeeper keeps Soroban contract storage alive. This crate holds the parts
+//! that do not depend on a terminal: network presets, TTL arithmetic, ledger
+//! keys, configuration, and the Stellar RPC client.
 
+mod error;
+pub mod network;
+pub mod ttl;
+
+pub use error::Error;
