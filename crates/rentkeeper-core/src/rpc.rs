@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use stellar_xdr::{LedgerEntryData, LedgerKey, Limits, ReadXdr};
+use stellar_xdr::{LedgerEntryData, LedgerKey, Limits, ReadXdr, SorobanTransactionData};
 
 use crate::keys::{key_from_base64, key_to_base64};
 use crate::Error;
@@ -35,11 +35,47 @@ pub struct LedgerEntries {
     pub entries: Vec<FetchedEntry>,
 }
 
+/// What simulateTransaction tells us about a transaction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Simulation {
+    /// Resources and footprint to attach before signing.
+    pub transaction_data: SorobanTransactionData,
+    /// Resource fee in stroops, on top of the inclusion fee.
+    pub min_resource_fee: i64,
+    pub latest_ledger: u32,
+}
+
+/// Status of a submitted transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxStatus {
+    Success,
+    Failed,
+    NotFound,
+}
+
+/// What sendTransaction returned.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Submission {
+    pub hash: String,
+    /// PENDING, DUPLICATE, TRY_AGAIN_LATER or ERROR.
+    pub status: String,
+    pub error_result_xdr: Option<String>,
+}
+
 /// The RPC calls Rentkeeper makes.
 pub trait Rpc {
     /// Fetch entries for any number of keys. Implementations split the
     /// request into chunks the server accepts.
     fn get_ledger_entries(&self, keys: &[LedgerKey]) -> Result<LedgerEntries, Error>;
+
+    /// Simulate a base64 transaction envelope.
+    fn simulate_transaction(&self, envelope_xdr: &str) -> Result<Simulation, Error>;
+
+    /// Submit a signed base64 transaction envelope.
+    fn send_transaction(&self, envelope_xdr: &str) -> Result<Submission, Error>;
+
+    /// Look up a submitted transaction by hash.
+    fn get_transaction(&self, hash: &str) -> Result<TxStatus, Error>;
 }
 
 /// Stellar RPC over HTTP, using JSON-RPC 2.0.
@@ -89,6 +125,85 @@ impl Rpc for HttpRpc {
         }
         Ok(out)
     }
+
+    fn simulate_transaction(&self, envelope_xdr: &str) -> Result<Simulation, Error> {
+        let raw: RawSimulation = self.call(
+            "simulateTransaction",
+            json!({ "transaction": envelope_xdr }),
+        )?;
+        raw.decode()
+    }
+
+    fn send_transaction(&self, envelope_xdr: &str) -> Result<Submission, Error> {
+        let raw: RawSubmission =
+            self.call("sendTransaction", json!({ "transaction": envelope_xdr }))?;
+        Ok(Submission {
+            hash: raw.hash,
+            status: raw.status,
+            error_result_xdr: raw.error_result_xdr,
+        })
+    }
+
+    fn get_transaction(&self, hash: &str) -> Result<TxStatus, Error> {
+        let raw: RawTxStatus = self.call("getTransaction", json!({ "hash": hash }))?;
+        parse_tx_status(&raw.status)
+    }
+}
+
+pub(crate) fn parse_tx_status(status: &str) -> Result<TxStatus, Error> {
+    match status {
+        "SUCCESS" => Ok(TxStatus::Success),
+        "FAILED" => Ok(TxStatus::Failed),
+        "NOT_FOUND" => Ok(TxStatus::NotFound),
+        other => Err(Error::Rpc(format!(
+            "getTransaction: unknown status `{other}`"
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawSimulation {
+    transaction_data: Option<String>,
+    min_resource_fee: Option<String>,
+    error: Option<String>,
+    latest_ledger: u32,
+}
+
+impl RawSimulation {
+    pub(crate) fn decode(self) -> Result<Simulation, Error> {
+        if let Some(err) = self.error {
+            return Err(Error::Rpc(format!("simulation failed: {err}")));
+        }
+        let data = self
+            .transaction_data
+            .ok_or_else(|| Error::Rpc("simulation returned no transactionData".into()))?;
+        let transaction_data = SorobanTransactionData::from_xdr_base64(&data, Limits::none())
+            .map_err(|e| Error::Rpc(format!("simulation returned bad transactionData: {e}")))?;
+        let min_resource_fee = self
+            .min_resource_fee
+            .ok_or_else(|| Error::Rpc("simulation returned no minResourceFee".into()))?
+            .parse::<i64>()
+            .map_err(|e| Error::Rpc(format!("simulation returned bad minResourceFee: {e}")))?;
+        Ok(Simulation {
+            transaction_data,
+            min_resource_fee,
+            latest_ledger: self.latest_ledger,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSubmission {
+    hash: String,
+    status: String,
+    error_result_xdr: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTxStatus {
+    status: String,
 }
 
 /// Pull `result` out of a JSON-RPC response, or turn `error` into an [`Error`].
@@ -200,6 +315,35 @@ mod tests {
             err.to_string(),
             "RPC error: getLedgerEntries: server error -32602: invalid key"
         );
+    }
+
+    #[test]
+    fn simulation_decodes_data_and_fee() {
+        use stellar_xdr::WriteXdr;
+        let data = SorobanTransactionData::default()
+            .to_xdr_base64(Limits::none())
+            .unwrap();
+        let response = json!({ "result": {
+            "transactionData": data, "minResourceFee": "51234", "latestLedger": 9
+        }});
+        let raw: RawSimulation = unwrap_jsonrpc("simulateTransaction", response).unwrap();
+        let sim = raw.decode().unwrap();
+        assert_eq!(sim.min_resource_fee, 51_234);
+        assert_eq!(sim.transaction_data, SorobanTransactionData::default());
+    }
+
+    #[test]
+    fn simulation_error_is_surfaced() {
+        let response = json!({ "result": { "error": "HostError: budget", "latestLedger": 9 }});
+        let raw: RawSimulation = unwrap_jsonrpc("simulateTransaction", response).unwrap();
+        assert!(raw.decode().unwrap_err().to_string().contains("budget"));
+    }
+
+    #[test]
+    fn tx_statuses_parse() {
+        assert_eq!(parse_tx_status("SUCCESS").unwrap(), TxStatus::Success);
+        assert_eq!(parse_tx_status("NOT_FOUND").unwrap(), TxStatus::NotFound);
+        assert!(parse_tx_status("MAYBE").is_err());
     }
 
     #[test]
