@@ -210,4 +210,76 @@ mod tests {
         let raw: RawLedgerEntries = unwrap_jsonrpc("getLedgerEntries", response).unwrap();
         assert!(raw.decode().is_err());
     }
+
+    /// Serve one canned HTTP response on a local port and return its URL.
+    fn serve_once(body: String) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // Read until the headers and the whole body have arrived.
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw).to_string();
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let length = text[..split]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= split + 4 + length {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&raw).to_string();
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+            request
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn http_client_sends_jsonrpc_and_decodes_reply() {
+        let contract = ContractId(Hash([5; 32]));
+        let key = instance_key(&contract);
+        let data = instance_entry(&contract, None);
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "result": {
+            "latestLedger": 77,
+            "entries": [{
+                "key": key_to_base64(&key),
+                "xdr": data.to_xdr_base64(Limits::none()).unwrap(),
+                "lastModifiedLedgerSeq": 70,
+                "liveUntilLedgerSeq": 90
+            }]
+        }})
+        .to_string();
+        let (url, server) = serve_once(body);
+        let got = HttpRpc::new(url)
+            .get_ledger_entries(std::slice::from_ref(&key))
+            .unwrap();
+        let request = server.join().unwrap();
+        let body_start = request.find("\r\n\r\n").expect("request has a body") + 4;
+        let sent: Value = serde_json::from_str(&request[body_start..]).unwrap();
+        assert_eq!(sent["jsonrpc"], "2.0");
+        assert_eq!(sent["method"], "getLedgerEntries");
+        assert_eq!(sent["params"]["keys"][0], key_to_base64(&key));
+        assert_eq!(got.latest_ledger, 77);
+        assert_eq!(got.entries[0].live_until_ledger, Some(90));
+    }
 }
