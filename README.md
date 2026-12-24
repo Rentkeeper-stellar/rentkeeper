@@ -148,4 +148,11 @@ Contributions are welcome, including through the Stellar Wave on Drips. Read [CO
 
 ## License
 
-[Apache-2.0](LICENSE), the same license as the Soroban SDK.
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. This is the usual choice for Rust tools, and it lets teams embed Rentkeeper whichever license their own project uses.
+
+Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in this project, as defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or conditions.

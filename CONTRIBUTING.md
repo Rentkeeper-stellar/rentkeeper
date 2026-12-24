@@ -56,4 +56,4 @@ Be kind and assume good intent. Harassment or abuse of any kind isn't tolerated 
 
 ## License
 
-By contributing, you agree that your contributions are licensed under Apache-2.0.
+Rentkeeper is dual licensed under MIT or Apache-2.0. Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in this project, as defined in the Apache-2.0 license, is dual licensed the same way, without any additional terms or conditions.

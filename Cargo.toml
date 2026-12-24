@@ -5,7 +5,7 @@ members = ["crates/rentkeeper-core", "crates/rentkeeper-cli"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "Apache-2.0"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/rentkeeper-stellar/rentkeeper"
 homepage = "https://github.com/rentkeeper-stellar/rentkeeper"
 rust-version = "1.87"
