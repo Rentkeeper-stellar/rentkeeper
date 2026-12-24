@@ -1,0 +1,19 @@
+[package]
+name = "rentkeeper"
+description.workspace = true
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "rentkeeper"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+rentkeeper-core.workspace = true
+serde_json = "1.0.157"

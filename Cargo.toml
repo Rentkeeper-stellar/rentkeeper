@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/rentkeeper-core", "crates/rentkeeper-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.87"
+description = "Keep Soroban contract storage alive: watch TTLs, extend entries before they expire, restore what was archived."
+keywords = ["stellar", "soroban", "ttl", "state-archival"]
+categories = ["command-line-utilities", "cryptography::cryptocurrencies"]
+
+[workspace.dependencies]
+rentkeeper-core = { path = "crates/rentkeeper-core" }
