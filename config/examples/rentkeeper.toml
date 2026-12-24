@@ -1,0 +1,33 @@
+# Example Rentkeeper config. Copy it to rentkeeper.toml and fill in your contract.
+#
+# Values are in ledgers (about 5 seconds each) or days. 17280 ledgers is about one day.
+
+network = "testnet"
+# rpc_url = "https://your-rpc.example"   # required for mainnet
+# network_passphrase = "..."             # only for custom networks
+
+# The most one run may spend on fees. Rentkeeper stops and alerts above this.
+max_fee_per_run_xlm = 5
+
+[alerts]
+# webhook_url = "https://hooks.example.com/rentkeeper"
+warn_within_ledgers = 17280   # about one day
+
+[[contract]]
+name = "my-contract"
+id = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4"
+include_instance = true
+include_wasm = true
+threshold_days = 7      # extend when 7 days or fewer are left
+extend_to_days = 30     # extend to about 30 days
+
+  [[contract.key]]
+  symbol = "Admin"
+  durability = "persistent"
+
+  # A compound key such as Balance(Address), as base64 XDR of an ScVal.
+  # stellar contract read --output xdr ... shows keys in this form.
+  # [[contract.key]]
+  # xdr = "AAAAEAAAAAEAAAACAAAADwAAAAdCYWxhbmNlAA..."
+  # durability = "persistent"
+  # label = "balance:alice"

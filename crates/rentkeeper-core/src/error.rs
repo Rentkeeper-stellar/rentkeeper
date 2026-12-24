@@ -15,6 +15,9 @@ pub enum Error {
     #[error("invalid storage key: {0}")]
     InvalidKey(String),
 
+    #[error("config: {0}")]
+    Config(String),
+
     #[error("RPC error: {0}")]
     Rpc(String),
 }

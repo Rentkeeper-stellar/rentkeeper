@@ -4,6 +4,7 @@
 //! that do not depend on a terminal: network presets, TTL arithmetic, ledger
 //! keys, configuration, and the Stellar RPC client.
 
+pub mod config;
 mod error;
 pub mod keys;
 pub mod network;
