@@ -1,6 +1,6 @@
 //! Plain-text rendering of a status report.
 
-use rentkeeper_core::extend::{format_xlm, ExtendPlan};
+use rentkeeper_core::extend::{format_xlm, ExtendPlan, TxKind};
 use rentkeeper_core::inspect::{EntryStatus, Report};
 use rentkeeper_core::ttl::humanize_ledgers;
 
@@ -115,14 +115,22 @@ pub fn plan(plan: &ExtendPlan, cap_xlm: Option<f64>) -> String {
     let mut out = String::new();
     if plan.is_empty() {
         out.push_str(&format!(
-            "Nothing to extend: {} healthy, {} skipped.\n",
+            "Nothing to do: {} live, {} skipped.\n",
             plan.healthy,
             plan.skipped.len()
         ));
     } else {
         let n = plan.transactions.len();
+        let verb = match plan.transactions[0].kind {
+            TxKind::Extend => "extending",
+            TxKind::Restore => "restoring",
+        };
+        let other = match plan.transactions[0].kind {
+            TxKind::Extend => "healthy",
+            TxKind::Restore => "live",
+        };
         out.push_str(&format!(
-            "Plan: {n} transaction{} extending {} entr{} ({} healthy, {} skipped)\n\n",
+            "Plan: {n} transaction{} {verb} {} entr{} ({} {other}, {} skipped)\n\n",
             if n == 1 { "" } else { "s" },
             plan.entry_count(),
             if plan.entry_count() == 1 { "y" } else { "ies" },
@@ -130,11 +138,17 @@ pub fn plan(plan: &ExtendPlan, cap_xlm: Option<f64>) -> String {
             plan.skipped.len()
         ));
         for (i, t) in plan.transactions.iter().enumerate() {
+            let action = match t.kind {
+                TxKind::Extend => format!(
+                    "extend to {} ledgers (~{})",
+                    t.extend_to_ledgers,
+                    humanize_ledgers(t.extend_to_ledgers)
+                ),
+                TxKind::Restore => "restore".to_string(),
+            };
             out.push_str(&format!(
-                "{:>3}. extend to {} ledgers (~{}): {}\n",
+                "{:>3}. {action}: {}\n",
                 i + 1,
-                t.extend_to_ledgers,
-                humanize_ledgers(t.extend_to_ledgers),
                 t.entries.join(", ")
             ));
             if let Some(fee) = t.total_fee_stroops {
@@ -227,6 +241,7 @@ mod tests {
         let p = ExtendPlan {
             healthy: 1,
             transactions: vec![PlannedTx {
+                kind: rentkeeper_core::extend::TxKind::Extend,
                 extend_to_ledgers: 518_400,
                 entries: vec!["vault/Admin".into(), "vault/Counter".into()],
                 keys: vec![instance_key(&ContractId(Hash([1; 32])))],
@@ -254,13 +269,39 @@ mod tests {
     }
 
     #[test]
+    fn restore_plan_reads_as_restore() {
+        use rentkeeper_core::extend::PlannedTx;
+        let p = ExtendPlan {
+            healthy: 2,
+            transactions: vec![PlannedTx {
+                kind: TxKind::Restore,
+                extend_to_ledgers: 0,
+                entries: vec!["vault/Old".into()],
+                keys: vec![instance_key(&ContractId(Hash([1; 32])))],
+                resource_fee_stroops: None,
+                total_fee_stroops: None,
+                soroban_data: None,
+                hash: None,
+                status: None,
+            }],
+            skipped: vec![],
+        };
+        let out = plan(&p, None);
+        assert!(
+            out.starts_with("Plan: 1 transaction restoring 1 entry (2 live, 0 skipped)"),
+            "{out}"
+        );
+        assert!(out.contains("1. restore: vault/Old"));
+    }
+
+    #[test]
     fn empty_plan_says_nothing_to_do() {
         let p = ExtendPlan {
             healthy: 3,
             transactions: vec![],
             skipped: vec![],
         };
-        assert_eq!(plan(&p, None), "Nothing to extend: 3 healthy, 0 skipped.\n");
+        assert_eq!(plan(&p, None), "Nothing to do: 3 live, 0 skipped.\n");
     }
 
     #[test]

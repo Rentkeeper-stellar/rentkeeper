@@ -35,11 +35,27 @@ enum Command {
     /// Extend every due entry. Plans and simulates only, unless --yes.
     ///
     /// Exit codes: 0 done (or nothing to do), 1 error, 3 over the fee cap.
-    Extend(ExtendArgs),
+    Extend(TxArgs),
+    /// Restore archived persistent entries, then extend them. Plans and
+    /// simulates only, unless --yes.
+    ///
+    /// Exit codes: 0 done (or nothing to do), 1 error, 3 over the fee cap.
+    Restore(RestoreArgs),
 }
 
 #[derive(Args, Debug)]
-struct ExtendArgs {
+struct RestoreArgs {
+    #[command(flatten)]
+    tx: TxArgs,
+    /// Also try persistent entries the RPC returned nothing for. If an entry
+    /// never existed, simulation fails and nothing is sent.
+    #[arg(long)]
+    include_missing: bool,
+}
+
+/// Options shared by every command that may send transactions.
+#[derive(Args, Debug)]
+struct TxArgs {
     #[command(flatten)]
     source: Source,
     #[command(flatten)]
@@ -146,93 +162,158 @@ fn run(cli: Cli) -> Result<ExitCode> {
             })
         }
         Command::Extend(args) => run_extend(args),
+        Command::Restore(args) => run_restore(args),
     }
 }
 
 /// Exit code when a plan costs more than the fee cap.
 const EXIT_OVER_BUDGET: u8 = 3;
 
-fn run_extend(args: ExtendArgs) -> Result<ExitCode> {
-    let (targets, config) = targets_from(&args.source)?;
-    let network = resolve_network(&args.net, config.as_ref())?;
-    let rpc = HttpRpc::new(&network.rpc_url);
-    let report = inspect(&rpc, &targets).context("could not read entries from RPC")?;
-    let mut plan = extend::plan(&report);
+/// How far one plan got.
+enum Outcome {
+    /// Sent and confirmed; carries the fees spent in stroops.
+    Done(i64),
+    /// Printed and stopped: nothing to do, no fee account, or a dry run.
+    Stopped,
+    OverBudget,
+}
 
-    let signer = match std::env::var(&args.secret_env) {
-        Ok(secret) if !secret.trim().is_empty() => Some(Signer::from_secret(&secret)?),
-        _ => None,
-    };
-    if args.yes && signer.is_none() {
-        bail!(
-            "--yes needs the fee account's secret in ${}; nothing was sent",
-            args.secret_env
-        );
-    }
-    let fee_account = match (&signer, &args.fee_account) {
-        (Some(s), _) => Some(s.public_key()),
-        (None, Some(addr)) => Some(signer::parse_public_key(addr)?),
-        (None, None) => None,
-    };
-    let cap = args
-        .max_fee_xlm
-        .or_else(|| config.as_ref().and_then(|c| c.max_fee_per_run_xlm));
+/// Everything a run that may send transactions needs.
+struct TxContext {
+    targets: Vec<Target>,
+    rpc: HttpRpc,
+    network: Network,
+    signer: Option<Signer>,
+    fee_account: Option<[u8; 32]>,
+    cap: Option<f64>,
+    yes: bool,
+    json: bool,
+    secret_env: String,
+}
 
-    if plan.is_empty() {
-        print_plan(&plan, cap, args.json, None)?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    let Some(source) = fee_account else {
-        print_plan(
-            &plan,
-            cap,
-            args.json,
-            Some(&format!(
-                "Fees not simulated: set ${} or pass --fee-account G... to see them.",
+impl TxContext {
+    fn new(args: &TxArgs) -> Result<Self> {
+        let (targets, config) = targets_from(&args.source)?;
+        let network = resolve_network(&args.net, config.as_ref())?;
+        let signer = match std::env::var(&args.secret_env) {
+            Ok(secret) if !secret.trim().is_empty() => Some(Signer::from_secret(&secret)?),
+            _ => None,
+        };
+        if args.yes && signer.is_none() {
+            bail!(
+                "--yes needs the fee account's secret in ${}; nothing was sent",
                 args.secret_env
-            )),
-        )?;
-        return Ok(ExitCode::SUCCESS);
-    };
-
-    extend::simulate(&mut plan, &rpc, source).context("simulation failed")?;
-    if let Err(err) = extend::check_budget(&plan, cap) {
-        print_plan(&plan, cap, args.json, Some("Nothing was sent."))?;
-        eprintln!("error: {err}");
-        return Ok(ExitCode::from(EXIT_OVER_BUDGET));
-    }
-
-    let Some(signer) = signer.filter(|_| args.yes) else {
-        print_plan(
-            &plan,
+            );
+        }
+        let fee_account = match (&signer, &args.fee_account) {
+            (Some(s), _) => Some(s.public_key()),
+            (None, Some(addr)) => Some(signer::parse_public_key(addr)?),
+            (None, None) => None,
+        };
+        let cap = args
+            .max_fee_xlm
+            .or_else(|| config.as_ref().and_then(|c| c.max_fee_per_run_xlm));
+        Ok(TxContext {
+            targets,
+            rpc: HttpRpc::new(&network.rpc_url),
+            network,
+            signer,
+            fee_account,
             cap,
-            args.json,
-            Some("Dry run: nothing was sent. Run again with --yes to submit."),
-        )?;
-        return Ok(ExitCode::SUCCESS);
+            yes: args.yes,
+            json: args.json,
+            secret_env: args.secret_env.clone(),
+        })
+    }
+
+    fn report(&self) -> Result<Report> {
+        inspect(&self.rpc, &self.targets).context("could not read entries from RPC")
+    }
+
+    /// Simulate, check the cap, and send when --yes was given.
+    fn execute(&self, plan: &mut extend::ExtendPlan, cap: Option<f64>) -> Result<Outcome> {
+        if plan.is_empty() {
+            print_plan(plan, cap, self.json, None)?;
+            return Ok(Outcome::Stopped);
+        }
+        let Some(source) = self.fee_account else {
+            let note = format!(
+                "Fees not simulated: set ${} or pass --fee-account G... to see them.",
+                self.secret_env
+            );
+            print_plan(plan, cap, self.json, Some(&note))?;
+            return Ok(Outcome::Stopped);
+        };
+        extend::simulate(plan, &self.rpc, source).context("simulation failed")?;
+        if let Err(err) = extend::check_budget(plan, cap) {
+            print_plan(plan, cap, self.json, Some("Nothing was sent."))?;
+            eprintln!("error: {err}");
+            return Ok(Outcome::OverBudget);
+        }
+        let Some(signer) = self.signer.as_ref().filter(|_| self.yes) else {
+            let note = "Dry run: nothing was sent. Run again with --yes to submit.";
+            print_plan(plan, cap, self.json, Some(note))?;
+            return Ok(Outcome::Stopped);
+        };
+        let result = extend::submit(
+            plan,
+            &self.rpc,
+            signer,
+            &self.network.passphrase,
+            Polling::default(),
+        );
+        if let Err(err) = result {
+            print_plan(plan, cap, self.json, None)?;
+            return Err(err.into());
+        }
+        print_plan(plan, cap, self.json, Some("All transactions succeeded."))?;
+        Ok(Outcome::Done(plan.total_fee_stroops().unwrap_or_default()))
+    }
+}
+
+fn exit_for(outcome: &Outcome) -> ExitCode {
+    match outcome {
+        Outcome::OverBudget => ExitCode::from(EXIT_OVER_BUDGET),
+        _ => ExitCode::SUCCESS,
+    }
+}
+
+fn run_extend(args: TxArgs) -> Result<ExitCode> {
+    let ctx = TxContext::new(&args)?;
+    let mut plan = extend::plan(&ctx.report()?);
+    let outcome = ctx.execute(&mut plan, ctx.cap)?;
+    if matches!(outcome, Outcome::Done(_)) && !ctx.json {
+        println!("\n{}", render::summary(&ctx.report()?));
+    }
+    Ok(exit_for(&outcome))
+}
+
+/// Restore archived entries, then extend them so they don't lapse again.
+fn run_restore(args: RestoreArgs) -> Result<ExitCode> {
+    let ctx = TxContext::new(&args.tx)?;
+    let opts = extend::RestoreOptions {
+        include_missing: args.include_missing,
+    };
+    let mut plan = extend::plan_restore(&ctx.report()?, opts);
+    let outcome = ctx.execute(&mut plan, ctx.cap)?;
+    let Outcome::Done(spent) = outcome else {
+        return Ok(exit_for(&outcome));
     };
 
-    let result = extend::submit(
-        &mut plan,
-        &rpc,
-        &signer,
-        &network.passphrase,
-        Polling::default(),
-    );
-    match result {
-        Ok(()) => {
-            print_plan(&plan, cap, args.json, Some("All transactions succeeded."))?;
-            if !args.json {
-                let after = inspect(&rpc, &targets).context("could not read entries back")?;
-                println!("\n{}", render::summary(&after));
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(err) => {
-            print_plan(&plan, cap, args.json, None)?;
-            Err(err.into())
-        }
+    // A restored entry comes back with the network's minimum TTL, so extend
+    // it right away, within what is left of the cap.
+    if !ctx.json {
+        println!("\nExtending restored entries:\n");
     }
+    let remaining = ctx
+        .cap
+        .map(|c| c - spent as f64 / extend::STROOPS_PER_XLM as f64);
+    let mut follow_up = extend::plan(&ctx.report()?);
+    let outcome = ctx.execute(&mut follow_up, remaining)?;
+    if !ctx.json {
+        println!("\n{}", render::summary(&ctx.report()?));
+    }
+    Ok(exit_for(&outcome))
 }
 
 fn print_plan(

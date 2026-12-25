@@ -1,4 +1,4 @@
-//! Extend entries before they expire.
+//! Extend entries before they expire, and restore the ones that already did.
 //!
 //! The flow is plan, simulate, check the budget, then (only when asked)
 //! sign and submit:
@@ -8,15 +8,18 @@
 //! 2. [`simulate`] asks RPC for the resources and fee of each transaction.
 //! 3. [`check_budget`] refuses a plan that costs more than the cap.
 //! 4. [`submit`] signs, sends and waits for each transaction.
+//!
+//! [`plan_restore`] builds the same kind of plan with `RestoreFootprintOp`
+//! for archived persistent entries; the rest of the flow is shared.
 
 use std::time::Duration;
 
 use serde::Serialize;
 use stellar_xdr::{
     ExtendFootprintTtlOp, ExtensionPoint, LedgerFootprint, LedgerKey, LedgerKeyAccount, Limits,
-    Memo, MuxedAccount, Operation, OperationBody, Preconditions, PublicKey, SequenceNumber,
-    SorobanResources, SorobanTransactionData, SorobanTransactionDataExt, Transaction,
-    TransactionEnvelope, TransactionExt, TransactionV1Envelope, Uint256, WriteXdr,
+    Memo, MuxedAccount, Operation, OperationBody, Preconditions, PublicKey, RestoreFootprintOp,
+    SequenceNumber, SorobanResources, SorobanTransactionData, SorobanTransactionDataExt,
+    Transaction, TransactionEnvelope, TransactionExt, TransactionV1Envelope, Uint256, WriteXdr,
 };
 
 use crate::inspect::Report;
@@ -32,9 +35,21 @@ pub const BASE_FEE_STROOPS: u32 = 100;
 pub const MAX_KEYS_PER_TX: usize = 20;
 pub const STROOPS_PER_XLM: i64 = 10_000_000;
 
-/// One extend transaction.
+/// What a planned transaction does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TxKind {
+    /// `ExtendFootprintTtlOp` with the keys in the read-only footprint.
+    Extend,
+    /// `RestoreFootprintOp` with the keys in the read-write footprint.
+    Restore,
+}
+
+/// One planned transaction.
 #[derive(Debug, Clone, Serialize)]
 pub struct PlannedTx {
+    pub kind: TxKind,
+    /// Ledgers to extend to. Unused for restores.
     pub extend_to_ledgers: u32,
     /// Human names of the entries in this transaction.
     pub entries: Vec<String>,
@@ -132,6 +147,7 @@ pub fn plan(report: &Report) -> ExtendPlan {
             .collect();
         for chunk in items.chunks(MAX_KEYS_PER_TX) {
             transactions.push(PlannedTx {
+                kind: TxKind::Extend,
                 extend_to_ledgers: extend_to,
                 entries: chunk.iter().map(|(n, _)| n.clone()).collect(),
                 keys: chunk.iter().map(|(_, k)| k.clone()).collect(),
@@ -150,17 +166,97 @@ pub fn plan(report: &Report) -> ExtendPlan {
     }
 }
 
-/// Soroban data with only a read-only footprint, for simulation.
-fn footprint_only(keys: &[LedgerKey]) -> Result<SorobanTransactionData, Error> {
+/// Which archived entries [`plan_restore`] should try to bring back.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RestoreOptions {
+    /// Also try persistent entries the RPC returned nothing for. Some RPC
+    /// servers leave archived entries out of getLedgerEntries; if an entry
+    /// never existed, simulation fails and nothing is sent.
+    pub include_missing: bool,
+}
+
+/// Pick archived persistent entries (including instances and Wasm) and group
+/// them into `RestoreFootprintOp` transactions. Temporary entries are gone
+/// for good once they expire, so they are skipped.
+pub fn plan_restore(report: &Report, opts: RestoreOptions) -> ExtendPlan {
+    let mut items: Vec<(String, LedgerKey)> = Vec::new();
+    let mut skipped = Vec::new();
+    let mut healthy = 0;
+    let mut seen = std::collections::HashSet::new();
+    for e in &report.entries {
+        let wanted = match e.state {
+            TtlState::Archived => true,
+            TtlState::Missing => opts.include_missing,
+            TtlState::Healthy | TtlState::Due => {
+                healthy += 1;
+                continue;
+            }
+        };
+        if !wanted {
+            skipped.push(Skipped {
+                contract: e.contract.clone(),
+                label: e.label.clone(),
+                state: e.state,
+                reason: "not found; pass --include-missing to try restoring it anyway".into(),
+            });
+            continue;
+        }
+        if e.durability == crate::keys::Durability::Temporary {
+            skipped.push(Skipped {
+                contract: e.contract.clone(),
+                label: e.label.clone(),
+                state: e.state,
+                reason: "temporary entries are deleted when they expire and can't be restored"
+                    .into(),
+            });
+            continue;
+        }
+        if seen.insert(crate::keys::key_to_base64(&e.key)) {
+            let name = match &e.contract_name {
+                Some(n) => format!("{n}/{}", e.label),
+                None => e.label.clone(),
+            };
+            items.push((name, e.key.clone()));
+        }
+    }
+    let transactions = items
+        .chunks(MAX_KEYS_PER_TX)
+        .map(|chunk| PlannedTx {
+            kind: TxKind::Restore,
+            extend_to_ledgers: 0,
+            entries: chunk.iter().map(|(n, _)| n.clone()).collect(),
+            keys: chunk.iter().map(|(_, k)| k.clone()).collect(),
+            resource_fee_stroops: None,
+            total_fee_stroops: None,
+            soroban_data: None,
+            hash: None,
+            status: None,
+        })
+        .collect();
+    ExtendPlan {
+        healthy,
+        transactions,
+        skipped,
+    }
+}
+
+/// Soroban data with only a footprint, for simulation. Extends read the
+/// keys; restores write them.
+fn footprint_only(kind: TxKind, keys: &[LedgerKey]) -> Result<SorobanTransactionData, Error> {
+    let keys: stellar_xdr::VecM<LedgerKey> = keys
+        .to_vec()
+        .try_into()
+        .map_err(|_| Error::Plan("too many keys for one footprint".into()))?;
+    let (read_only, read_write) = match kind {
+        TxKind::Extend => (keys, Default::default()),
+        TxKind::Restore => (Default::default(), keys),
+    };
     Ok(SorobanTransactionData {
         ext: SorobanTransactionDataExt::V0,
         resources: SorobanResources {
             footprint: LedgerFootprint {
-                read_only: keys
-                    .to_vec()
-                    .try_into()
-                    .map_err(|_| Error::Plan("too many keys for one footprint".into()))?,
-                read_write: Default::default(),
+                read_only,
+                read_write,
             },
             instructions: 0,
             disk_read_bytes: 0,
@@ -170,20 +266,27 @@ fn footprint_only(keys: &[LedgerKey]) -> Result<SorobanTransactionData, Error> {
     })
 }
 
-/// Build an extend transaction from a fee account.
+/// Build an extend or restore transaction from a fee account.
 pub fn build_tx(
     source: [u8; 32],
     seq_num: i64,
+    kind: TxKind,
     extend_to: u32,
     fee: u32,
     data: SorobanTransactionData,
 ) -> Transaction {
-    let op = Operation {
-        source_account: None,
-        body: OperationBody::ExtendFootprintTtl(ExtendFootprintTtlOp {
+    let body = match kind {
+        TxKind::Extend => OperationBody::ExtendFootprintTtl(ExtendFootprintTtlOp {
             ext: ExtensionPoint::V0,
             extend_to,
         }),
+        TxKind::Restore => OperationBody::RestoreFootprint(RestoreFootprintOp {
+            ext: ExtensionPoint::V0,
+        }),
+    };
+    let op = Operation {
+        source_account: None,
+        body,
     };
     Transaction {
         source_account: MuxedAccount::Ed25519(Uint256(source)),
@@ -225,9 +328,10 @@ pub fn simulate(plan: &mut ExtendPlan, rpc: &dyn Rpc, source: [u8; 32]) -> Resul
         let tx = build_tx(
             source,
             0,
+            t.kind,
             t.extend_to_ledgers,
             BASE_FEE_STROOPS,
-            footprint_only(&t.keys)?,
+            footprint_only(t.kind, &t.keys)?,
         );
         let sim = rpc.simulate_transaction(&unsigned_envelope_xdr(tx)?)?;
         t.resource_fee_stroops = Some(sim.min_resource_fee);
@@ -290,7 +394,14 @@ pub fn submit(
         let fee = u32::try_from(t.total_fee_stroops.unwrap_or_default())
             .map_err(|_| Error::Plan("fee too large for one transaction".into()))?;
         seq += 1;
-        let tx = build_tx(signer.public_key(), seq, t.extend_to_ledgers, fee, data);
+        let tx = build_tx(
+            signer.public_key(),
+            seq,
+            t.kind,
+            t.extend_to_ledgers,
+            fee,
+            data,
+        );
         let envelope = signer.sign(tx, passphrase)?;
         let hash = envelope_hash_hex(&envelope, passphrase)?;
         let xdr = envelope
@@ -597,6 +708,72 @@ mod tests {
         };
         let err = submit(&mut p, &rpc, &s, "P", fast).unwrap_err();
         assert!(err.to_string().contains("failed on chain"));
+    }
+
+    #[test]
+    fn restore_plan_takes_archived_persistent_entries() {
+        let mut t = target(&["Admin", "Old", "Gone"]);
+        t.keys.push(TargetKey {
+            val: symbol_val("Nonce").unwrap(),
+            durability: Durability::Temporary,
+            label: Some("Nonce".into()),
+        });
+        let s = signer();
+        let mut rpc = ledger(&t, &s);
+        let nonce = symbol_val("Nonce").unwrap();
+        rpc.insert(
+            data_key(&t.contract, nonce.clone(), Durability::Temporary),
+            data_entry(
+                &t.contract,
+                nonce,
+                ContractDataDurability::Temporary,
+                ScVal::Void,
+            ),
+            NOW - 1,
+        );
+        let report = inspect(&rpc, &[t]).unwrap();
+
+        let p = plan_restore(&report, RestoreOptions::default());
+        assert_eq!(p.transactions.len(), 1);
+        assert_eq!(p.transactions[0].kind, TxKind::Restore);
+        assert_eq!(p.transactions[0].entries, vec!["vault/Old"]);
+        let reasons: Vec<_> = p.skipped.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(reasons, vec!["Gone", "Nonce"]);
+
+        let with_missing = plan_restore(
+            &report,
+            RestoreOptions {
+                include_missing: true,
+            },
+        );
+        assert_eq!(
+            with_missing.transactions[0].entries,
+            vec!["vault/Old", "vault/Gone"]
+        );
+    }
+
+    #[test]
+    fn restore_puts_keys_in_the_read_write_footprint() {
+        let t = target(&["Old"]);
+        let s = signer();
+        let rpc = ledger(&t, &s);
+        let mut p = plan_restore(&inspect(&rpc, &[t]).unwrap(), RestoreOptions::default());
+        simulate(&mut p, &rpc, s.public_key()).unwrap();
+        let sent = rpc.simulated.borrow();
+        let TransactionEnvelope::Tx(v1) =
+            TransactionEnvelope::from_xdr_base64(&sent[0], Limits::none()).unwrap()
+        else {
+            panic!()
+        };
+        assert!(matches!(
+            v1.tx.operations[0].body,
+            OperationBody::RestoreFootprint(_)
+        ));
+        let TransactionExt::V1(data) = &v1.tx.ext else {
+            panic!()
+        };
+        assert!(data.resources.footprint.read_only.is_empty());
+        assert_eq!(data.resources.footprint.read_write.len(), 1);
     }
 
     #[test]
