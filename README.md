@@ -2,9 +2,9 @@
 
 Keep your Soroban contract's state alive.
 
-Rentkeeper watches the storage of your Soroban contracts, tells you which entries are close to being archived, and extends them for you before they expire. You say which contracts and keys matter and how much you are willing to spend; Rentkeeper does the rest.
+Rentkeeper watches the storage of your Soroban contracts, tells you which entries are close to being archived, extends them for you before they expire, and restores the ones that already were. You say which contracts and keys matter and how much you are willing to spend; Rentkeeper does the rest.
 
-> **Status:** early. `status`, `check` and `extend` work today. `restore` and alerts are being built now; see the [roadmap](#roadmap).
+> **Status:** early, version 0.1 in progress. Every command below works and is covered by tests against a mock RPC; live network testing is next. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -21,9 +21,9 @@ Anyone can pay to extend an entry's TTL from outside the contract, so a keeper n
 | `status` | Shows each entry's expiry ledger, ledgers left, rough time left and state | works |
 | `check` | Same as `status`, exits with code 2 if anything needs attention | works |
 | `extend` | Plans, simulates and submits TTL extensions within a fee cap, dry run by default | works |
-| `restore` | Restores archived persistent entries and instances | planned |
+| `restore` | Restores archived persistent entries, instances and Wasm, then extends them | works |
+| `watch` | Checks on an interval, extends within the cap with `--yes`, sends webhook alerts | works |
 | `discover` | Finds the keys a contract uses from its recent transactions | planned |
-| `watch` | Runs on a schedule and sends webhook alerts | planned |
 
 Rentkeeper watches three kinds of entry for each contract:
 
@@ -133,6 +133,32 @@ Set `max_fee_per_run_xlm` in the config, or pass `--max-fee-xlm`, to cap what on
 | 2 | `check` found entries that need attention |
 | 3 | `extend` plan is over the fee cap |
 
+### Restoring
+
+An archived persistent entry can't be extended, only restored. `restore` finds archived entries (including an archived instance or Wasm), restores them, and then extends them right away so they don't lapse again, all within the same fee cap.
+
+```bash
+rentkeeper restore --config rentkeeper.toml --fee-account G...   # dry run
+rentkeeper restore --config rentkeeper.toml --yes
+```
+
+Temporary entries are deleted when they expire, so they can't be restored. Some RPC servers leave archived entries out of their answers, so they show up as `missing`; pass `--include-missing` to try restoring those too. If an entry never existed, simulation fails and nothing is sent.
+
+### Watching and alerts
+
+```bash
+# Check every hour, alert by webhook, change nothing
+rentkeeper watch --config rentkeeper.toml --webhook-url https://hooks.example.com/...
+
+# Check every 6 hours and extend due entries within the cap
+RENTKEEPER_SECRET=S... rentkeeper watch --config rentkeeper.toml --interval 6h --yes
+
+# One cycle, for cron
+rentkeeper watch --config rentkeeper.toml --once
+```
+
+Alerts are JSON with a `text` field, so a Slack incoming webhook shows them as they are. See [docs/alerts.md](docs/alerts.md) for the format.
+
 ### Using `check` in CI
 
 ```yaml
@@ -165,8 +191,8 @@ Rentkeeper only ever needs a fee-paying account, never a contract admin key. Use
 - [x] `status` and `check`, table and JSON output
 - [x] `extend`: build, simulate and submit TTL extensions, dry run by default
 - [x] Fee cap per run
-- [ ] `restore` for archived entries and instances
-- [ ] Webhook alerts and `watch` mode
+- [x] `restore` for archived entries, instances and Wasm
+- [x] Webhook alerts and `watch` mode
 - [ ] GitHub Action
 - [ ] `discover` keys from transaction footprints
 
