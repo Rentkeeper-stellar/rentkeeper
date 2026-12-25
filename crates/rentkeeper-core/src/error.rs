@@ -37,6 +37,9 @@ pub enum Error {
     #[error("submit: {0}")]
     Submit(String),
 
+    #[error("alert: {0}")]
+    Alert(String),
+
     #[error("RPC error: {0}")]
     Rpc(String),
 }
