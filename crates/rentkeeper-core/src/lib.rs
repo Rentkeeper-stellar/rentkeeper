@@ -15,6 +15,7 @@ pub mod network;
 pub mod rpc;
 pub mod signer;
 pub mod ttl;
+pub mod watch;
 
 pub use error::Error;
 pub use stellar_xdr as xdr;

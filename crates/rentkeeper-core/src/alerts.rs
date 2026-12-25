@@ -56,16 +56,23 @@ impl Alert {
 }
 
 /// An alert for entries within `warn_within_ledgers` of expiry, or already
-/// archived or missing. `None` when nothing qualifies.
-pub fn attention_alert(report: &Report, network: &str, warn_within_ledgers: u32) -> Option<Alert> {
+/// archived or missing. With no `warn_within_ledgers`, each entry's own
+/// threshold applies, so due entries are reported. `None` when nothing
+/// qualifies.
+pub fn attention_alert(
+    report: &Report,
+    network: &str,
+    warn_within_ledgers: Option<u32>,
+) -> Option<Alert> {
     let entries: Vec<AlertEntry> = report
         .entries
         .iter()
         .filter(|e| match e.state {
             TtlState::Archived | TtlState::Missing => true,
-            TtlState::Healthy | TtlState::Due => {
-                e.ledgers_left.is_some_and(|l| l <= warn_within_ledgers)
-            }
+            TtlState::Healthy | TtlState::Due => match warn_within_ledgers {
+                Some(w) => e.ledgers_left.is_some_and(|l| l <= w),
+                None => e.state == TtlState::Due,
+            },
         })
         .map(|e| AlertEntry {
             contract: e
@@ -200,7 +207,7 @@ mod tests {
                 entry("Gone", TtlState::Missing, None),
             ],
         };
-        let alert = attention_alert(&report, "testnet", 50).unwrap();
+        let alert = attention_alert(&report, "testnet", Some(50)).unwrap();
         let labels: Vec<_> = alert.entries.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(labels, vec!["Soon", "Old", "Gone"]);
         assert_eq!(
@@ -213,12 +220,26 @@ mod tests {
     }
 
     #[test]
+    fn without_a_warning_window_due_entries_alert() {
+        let report = Report {
+            latest_ledger: 100,
+            entries: vec![
+                entry("Fine", TtlState::Healthy, Some(40)),
+                entry("Due", TtlState::Due, Some(5)),
+            ],
+        };
+        let alert = attention_alert(&report, "testnet", None).unwrap();
+        assert_eq!(alert.entries.len(), 1);
+        assert_eq!(alert.entries[0].label, "Due");
+    }
+
+    #[test]
     fn no_alert_when_everything_is_far_off() {
         let report = Report {
             latest_ledger: 100,
             entries: vec![entry("Fine", TtlState::Healthy, Some(5_000))],
         };
-        assert!(attention_alert(&report, "testnet", 50).is_none());
+        assert!(attention_alert(&report, "testnet", Some(50)).is_none());
     }
 
     #[test]
@@ -229,7 +250,7 @@ mod tests {
                 .map(|i| entry(&format!("K{i}"), TtlState::Missing, None))
                 .collect(),
         };
-        let alert = attention_alert(&report, "testnet", 0).unwrap();
+        let alert = attention_alert(&report, "testnet", Some(0)).unwrap();
         assert!(alert.text.ends_with("and 3 more"), "{}", alert.text);
         assert_eq!(alert.entries.len(), 8);
     }

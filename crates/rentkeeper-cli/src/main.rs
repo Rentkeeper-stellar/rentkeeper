@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
+use rentkeeper_core::alerts::{Notifier, Webhook};
 use rentkeeper_core::config::{Config, Policy, Target, TargetKey};
 use rentkeeper_core::extend::{self, Polling};
 use rentkeeper_core::inspect::{inspect, Report};
@@ -13,6 +14,7 @@ use rentkeeper_core::network::{self, Network};
 use rentkeeper_core::rpc::HttpRpc;
 use rentkeeper_core::signer::{self, Signer};
 use rentkeeper_core::ttl::days_to_ledgers;
+use rentkeeper_core::watch;
 
 /// Keep Soroban contract storage alive.
 ///
@@ -41,6 +43,24 @@ enum Command {
     ///
     /// Exit codes: 0 done (or nothing to do), 1 error, 3 over the fee cap.
     Restore(RestoreArgs),
+    /// Check on an interval and alert by webhook. With --yes, also extend
+    /// due entries within the fee cap. Use --once for cron.
+    Watch(WatchArgs),
+}
+
+#[derive(Args, Debug)]
+struct WatchArgs {
+    #[command(flatten)]
+    tx: TxArgs,
+    /// Time between checks, such as 30m, 1h or 1d. At least 1 minute.
+    #[arg(long, default_value = "1h")]
+    interval: String,
+    /// Run one cycle and exit. Exit code 1 if the cycle hit an error.
+    #[arg(long)]
+    once: bool,
+    /// Webhook to post alerts to. Overrides alerts.webhook_url.
+    #[arg(long, env = "RENTKEEPER_WEBHOOK_URL")]
+    webhook_url: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -163,6 +183,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Extend(args) => run_extend(args),
         Command::Restore(args) => run_restore(args),
+        Command::Watch(args) => run_watch(args),
     }
 }
 
@@ -316,6 +337,67 @@ fn run_restore(args: RestoreArgs) -> Result<ExitCode> {
     Ok(exit_for(&outcome))
 }
 
+fn run_watch(args: WatchArgs) -> Result<ExitCode> {
+    let interval = watch::parse_interval(&args.interval)?;
+    let (_, config) = targets_from(&args.tx.source)?;
+    let ctx = TxContext::new(&args.tx)?;
+    let alerts = config
+        .as_ref()
+        .and_then(|c| c.alerts.clone())
+        .unwrap_or_default();
+    let webhook = args
+        .webhook_url
+        .clone()
+        .or(alerts.webhook_url)
+        .map(Webhook::new);
+    let opts = watch::CycleOptions {
+        network_name: &ctx.network.name,
+        passphrase: &ctx.network.passphrase,
+        warn_within_ledgers: alerts.warn_within_ledgers,
+        signer: ctx.signer.as_ref().filter(|_| ctx.yes),
+        max_fee_xlm: ctx.cap,
+        polling: Polling::default(),
+    };
+    if !ctx.json {
+        eprintln!(
+            "Watching {} contract(s) on {}{}{}",
+            ctx.targets.len(),
+            ctx.network,
+            if opts.signer.is_some() {
+                ", extending due entries"
+            } else {
+                ", alerts only"
+            },
+            if webhook.is_some() {
+                ""
+            } else {
+                " (no webhook set, logging only)"
+            }
+        );
+    }
+    loop {
+        let outcome = watch::run_cycle(
+            &ctx.rpc,
+            &ctx.targets,
+            &opts,
+            webhook.as_ref().map(|w| w as &dyn Notifier),
+        );
+        if ctx.json {
+            println!("{}", serde_json::to_string(&outcome)?);
+        } else {
+            println!("{}", outcome.line());
+        }
+        if args.once {
+            return Ok(if outcome.error.is_some() {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            });
+        }
+        std::thread::sleep(interval);
+    }
+}
+
 fn print_plan(
     plan: &extend::ExtendPlan,
     cap: Option<f64>,
@@ -430,6 +512,25 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("rentkeeper").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn watch_takes_interval_and_once() {
+        let cli = parse(&[
+            "watch",
+            "--config",
+            "r.toml",
+            "--interval",
+            "15m",
+            "--once",
+            "--yes",
+        ])
+        .unwrap();
+        let Command::Watch(args) = cli.command else {
+            panic!()
+        };
+        assert!(args.once && args.tx.yes);
+        assert_eq!(args.interval, "15m");
     }
 
     #[test]
