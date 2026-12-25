@@ -206,6 +206,14 @@ config/examples/     example rentkeeper.toml
 docs/                guides
 ```
 
+## Maintainers
+
+| Maintainer | GitHub |
+|---|---|
+| Fayyo | [@Fayyo](https://github.com/Fayyo) |
+
+Questions and ideas are welcome in [GitHub issues](https://github.com/Rentkeeper-stellar/rentkeeper/issues). Mention @Fayyo if you need a maintainer.
+
 ## Contributing
 
 Contributions are welcome, including through the Stellar Wave on Drips. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: comment on an issue to ask for it, wait to be assigned, and open one pull request per issue.
