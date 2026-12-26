@@ -18,7 +18,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: Git ref of Rentkeeper to install
+    description: Rentkeeper to install, as a tag such as v0.1.0 or a branch name
     required: false
     default: main
 
@@ -34,7 +34,11 @@ runs:
     - name: Install Rentkeeper
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
-      run: cargo install --git https://github.com/Rentkeeper-stellar/rentkeeper --rev "${{ inputs.version }}" rentkeeper --locked
+      env:
+        RK_VERSION: ${{ inputs.version }}
+      run: |
+        if [[ "$RK_VERSION" == v[0-9]* ]]; then ref=(--tag "$RK_VERSION"); else ref=(--branch "$RK_VERSION"); fi
+        cargo install --git https://github.com/Rentkeeper-stellar/rentkeeper "${ref[@]}" rentkeeper --locked
     - name: Run rentkeeper ${{ inputs.command }}
       shell: bash
       env:
