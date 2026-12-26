@@ -26,7 +26,7 @@ extend_to_days = 30     # extend to about 30 days
   durability = "persistent"
 
   # A compound key such as Balance(Address), as base64 XDR of an ScVal.
-  # stellar contract read --output xdr ... shows keys in this form.
+  # See docs/configuration.md for how to find a key's XDR.
   # [[contract.key]]
   # xdr = "AAAAEAAAAAEAAAACAAAADwAAAAdCYWxhbmNlAA..."
   # durability = "persistent"

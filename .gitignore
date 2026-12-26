@@ -4,3 +4,4 @@
 # Never commit secrets or local configs with real webhook URLs
 .env
 rentkeeper.local.toml
+/book

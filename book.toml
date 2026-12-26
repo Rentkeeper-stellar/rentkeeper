@@ -1,0 +1,10 @@
+[book]
+title = "Rentkeeper"
+description = "Keep Soroban contract storage alive."
+authors = ["The Rentkeeper contributors"]
+language = "en"
+src = "docs"
+
+[output.html]
+git-repository-url = "https://github.com/Rentkeeper-stellar/rentkeeper"
+edit-url-template = "https://github.com/Rentkeeper-stellar/rentkeeper/edit/main/{path}"

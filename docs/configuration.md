@@ -54,7 +54,7 @@ Give `symbol` or `xdr`, not both.
 
 ### Finding the XDR of a compound key
 
-A key such as `DataKey::Balance(Address)` is an `ScVal` vector holding the symbol `Balance` and the address. The Stellar CLI can show it: read the entry with `stellar contract read --durability persistent --output xdr` and copy the key column. A helper command for this is planned.
+A key such as `DataKey::Balance(Address)` is an `ScVal` vector holding the symbol `Balance` and the address. The Stellar CLI's `stellar contract read` command lists a contract's entries with their keys; see `stellar contract read --help` for its XDR output option. A helper command that builds the XDR for you is planned.
 
 ## Example
 
