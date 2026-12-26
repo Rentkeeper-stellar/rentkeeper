@@ -31,8 +31,12 @@ jobs:
         with:
           path: book
 
+  # Publishing needs a public repo with GitHub Pages set to "GitHub Actions"
+  # in Settings > Pages. Until then only the build runs, which still checks
+  # that the book builds.
   deploy:
     needs: build
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     environment:
       name: github-pages
