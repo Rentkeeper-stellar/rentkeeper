@@ -1,0 +1,35 @@
+name: Testnet smoke test
+
+# Runs the real binary against Stellar testnet RPC, so the HTTP client is
+# checked against the live network and not only against mocks. It reads
+# the testnet native asset contract (XLM), which every testnet has.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Native XLM Stellar Asset Contract on testnet.
+  XLM_SAC: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: status reads the instance from testnet
+        run: |
+          ./target/release/rentkeeper status --network testnet --contract "$XLM_SAC" | tee status.txt
+          grep -q "instance" status.txt
+          ./target/release/rentkeeper status --network testnet --contract "$XLM_SAC" --json > status.json
+          python3 -c "import json; r=json.load(open('status.json')); assert r['latest_ledger'] > 0; assert r['entries'][0]['state'] in ('ok','due'), r"
+      - name: extend dry run plans without sending
+        run: ./target/release/rentkeeper extend --network testnet --contract "$XLM_SAC" --threshold-days 29
