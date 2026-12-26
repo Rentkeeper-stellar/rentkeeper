@@ -1,5 +1,10 @@
 # Rentkeeper
 
+[![CI](https://github.com/Rentkeeper-stellar/rentkeeper/actions/workflows/ci.yml/badge.svg)](https://github.com/Rentkeeper-stellar/rentkeeper/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![Built for Soroban](https://img.shields.io/badge/Stellar-Soroban-7d00ff.svg)](https://developers.stellar.org/docs/build/smart-contracts/overview)
+[![Docs](https://img.shields.io/badge/docs-mdBook-informational.svg)](https://rentkeeper-stellar.github.io/rentkeeper/)
+
 Keep your Soroban contract's state alive.
 
 Rentkeeper watches the storage of your Soroban contracts, tells you which entries are close to being archived, extends them for you before they expire, and restores the ones that already were. You say which contracts and keys matter and how much you are willing to spend; Rentkeeper does the rest.
@@ -177,7 +182,7 @@ The job fails when anything is due, archived or missing, so you hear about it be
 
 5. `extend` groups due entries by their extend-to value into `ExtendFootprintTTL` transactions of up to 20 keys, simulates each one for its resources and fee, stops if the total is over your cap, and only with `--yes` signs, submits and waits for each one in turn.
 
-Learn more in [docs/ttl-explained.md](docs/ttl-explained.md).
+Learn more in [docs/ttl-explained.md](docs/ttl-explained.md), or read the full [documentation](https://rentkeeper-stellar.github.io/rentkeeper/): [configuration](docs/configuration.md), [commands](docs/commands.md), [alerts](docs/alerts.md) and [scheduling](docs/scheduling.md).
 
 ## Security
 
@@ -193,17 +198,20 @@ Rentkeeper only ever needs a fee-paying account, never a contract admin key. Use
 - [x] Fee cap per run
 - [x] `restore` for archived entries, instances and Wasm
 - [x] Webhook alerts and `watch` mode
-- [ ] GitHub Action
+- [x] GitHub Action (`action/`)
+- [x] Docs site
 - [ ] `discover` keys from transaction footprints
 
 ## Project layout
 
 ```
 crates/
-  rentkeeper-core/   library: network presets, TTL math, keys, config, RPC client, inspection
+  rentkeeper-core/   library: presets, TTL math, keys, config, RPC client, extend, restore, alerts, watch
   rentkeeper-cli/    the rentkeeper binary
 config/examples/     example rentkeeper.toml
-docs/                guides
+docs/                the documentation book (mdBook)
+action/              GitHub Action
+scripts/             maintainer scripts
 ```
 
 ## Maintainers
@@ -217,6 +225,14 @@ Questions and ideas are welcome in [GitHub issues](https://github.com/Rentkeeper
 ## Contributing
 
 Contributions are welcome, including through the Stellar Wave on Drips. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: comment on an issue to ask for it, wait to be assigned, and open one pull request per issue.
+
+## Contributors
+
+Thanks to everyone who has helped build Rentkeeper.
+
+<a href="https://github.com/Rentkeeper-stellar/rentkeeper/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=Rentkeeper-stellar/rentkeeper" alt="Contributors" />
+</a>
 
 ## License
 
