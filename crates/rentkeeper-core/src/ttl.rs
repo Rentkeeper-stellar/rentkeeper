@@ -12,7 +12,8 @@ use crate::network::SECONDS_PER_LEDGER;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TtlState {
-    /// Live, with more ledgers left than the threshold.
+    /// Live, with more ledgers left than the threshold. Shown as `ok`.
+    #[serde(rename = "ok")]
     Healthy,
     /// Live, but at or below the threshold: extend it.
     Due,
@@ -107,6 +108,18 @@ mod tests {
     #[test]
     fn threshold_boundary_is_inclusive() {
         assert_eq!(classify(Some(1_000), 1_000, 0), TtlState::Due);
+    }
+
+    #[test]
+    fn json_state_names_match_the_table() {
+        for s in [
+            TtlState::Healthy,
+            TtlState::Due,
+            TtlState::Archived,
+            TtlState::Missing,
+        ] {
+            assert_eq!(serde_json::to_value(s).unwrap(), s.label());
+        }
     }
 
     #[test]

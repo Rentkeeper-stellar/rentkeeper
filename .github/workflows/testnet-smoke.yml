@@ -30,6 +30,6 @@ jobs:
           ./target/release/rentkeeper status --network testnet --contract "$XLM_SAC" | tee status.txt
           grep -q "instance" status.txt
           ./target/release/rentkeeper status --network testnet --contract "$XLM_SAC" --json > status.json
-          python3 -c "import json; r=json.load(open('status.json')); assert r['latest_ledger'] > 0; assert r['entries'][0]['state'] in ('ok','due'), r"
+          python3 -c "import json; r=json.load(open('status.json')); assert r['latest_ledger'] > 0; assert r['entries'][0]['state'] in ('ok', 'due'), r; assert r['entries'][0]['live_until_ledger'] > r['latest_ledger'], r"
       - name: extend dry run plans without sending
         run: ./target/release/rentkeeper extend --network testnet --contract "$XLM_SAC" --threshold-days 29
