@@ -1,0 +1,51 @@
+name: Rentkeeper
+description: Keep Soroban contract storage alive. Runs one Rentkeeper command, such as check or watch --once --yes.
+branding:
+  icon: clock
+  color: blue
+
+inputs:
+  command:
+    description: "Command to run: status, check, extend, restore or watch"
+    required: true
+    default: check
+  config:
+    description: Path to rentkeeper.toml
+    required: false
+    default: rentkeeper.toml
+  args:
+    description: Extra arguments, such as "--once --yes"
+    required: false
+    default: ""
+  version:
+    description: Git ref of Rentkeeper to install
+    required: false
+    default: main
+
+runs:
+  using: composite
+  steps:
+    - name: Cache the Rentkeeper binary
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cargo/bin/rentkeeper
+        key: rentkeeper-${{ runner.os }}-${{ inputs.version }}
+    - name: Install Rentkeeper
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: cargo install --git https://github.com/Rentkeeper-stellar/rentkeeper --rev "${{ inputs.version }}" rentkeeper --locked
+    - name: Run rentkeeper ${{ inputs.command }}
+      shell: bash
+      env:
+        RK_COMMAND: ${{ inputs.command }}
+        RK_CONFIG: ${{ inputs.config }}
+        RK_ARGS: ${{ inputs.args }}
+      run: |
+        case "$RK_COMMAND" in
+          status|check|extend|restore|watch) ;;
+          *) echo "unknown command: $RK_COMMAND" >&2; exit 1 ;;
+        esac
+        # RK_ARGS is split on spaces on purpose, so several flags can be passed.
+        # shellcheck disable=SC2086
+        rentkeeper "$RK_COMMAND" --config "$RK_CONFIG" $RK_ARGS
