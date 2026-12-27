@@ -30,6 +30,17 @@ cargo run -p rentkeeper -- status --network testnet --contract C...
 
 For a local network, run the `stellar/quickstart` Docker image in local mode and use `--network local`.
 
+## How changes reach main
+
+`main` is protected. Nobody pushes to it directly: every change comes in through a pull request that
+
+- passes CI (format, clippy and tests),
+- is up to date with `main`,
+- has every review conversation resolved, and
+- is approved by a maintainer listed in `.github/CODEOWNERS`.
+
+A new push after approval needs a fresh approval. Pull requests are squash-merged, so one pull request becomes one commit on `main`. Force pushes and deleting `main` are blocked.
+
 ## Before you open a pull request
 
 CI runs these, so run them first:
