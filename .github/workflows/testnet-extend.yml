@@ -1,0 +1,80 @@
+name: Testnet extend test
+
+# Sends real transactions on testnet: makes a throwaway funded account,
+# deploys a new asset contract (which starts with the minimum TTL), and
+# checks that `rentkeeper extend --yes` raises its TTL. Testnet only.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/testnet-extend.yml"
+      - "scripts/testnet_fixture.py"
+      - "crates/rentkeeper-core/src/extend.rs"
+      - "crates/rentkeeper-core/src/signer.rs"
+      - "crates/rentkeeper-core/src/rpc.rs"
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  extend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: cargo build --release
+      - name: Make a throwaway testnet fixture
+        run: |
+          pip install --quiet "stellar-sdk>=12,<14"
+          python scripts/testnet_fixture.py > fixture.env
+          # Keep the throwaway secret out of the log.
+          echo "::add-mask::$(grep RK_SECRET fixture.env | cut -d= -f2)"
+          cat fixture.env >> "$GITHUB_ENV"
+          grep -v RK_SECRET fixture.env
+      - name: Write a config that makes the new instance due
+        run: |
+          cat > rk.toml <<TOML
+          network = "testnet"
+          max_fee_per_run_xlm = 100
+
+          [[contract]]
+          name = "fixture"
+          id = "$RK_CONTRACT"
+          include_wasm = false
+          threshold_ledgers = 2500000
+          extend_to_ledgers = 3000000
+          TOML
+      - name: Status before
+        run: ./target/release/rentkeeper status --config rk.toml
+      - name: Dry run shows a fee and sends nothing
+        run: ./target/release/rentkeeper extend --config rk.toml --fee-account "$RK_ACCOUNT" | tee plan.txt && grep -q "Total fee" plan.txt
+      - name: Over a tiny cap, nothing is sent and the exit code is 3
+        run: |
+          set +e
+          ./target/release/rentkeeper extend --config rk.toml --fee-account "$RK_ACCOUNT" --max-fee-xlm 0.0000001
+          code=$?
+          set -e
+          test "$code" -eq 3
+      - name: extend --yes raises the TTL
+        env:
+          RENTKEEPER_SECRET: ${{ env.RK_SECRET }}
+        run: |
+          ./target/release/rentkeeper extend --config rk.toml --yes
+          ./target/release/rentkeeper status --config rk.toml --json > after.json
+          python - <<'PY'
+          import json
+          r = json.load(open("after.json"))
+          e = r["entries"][0]
+          print(e)
+          assert e["state"] == "ok", e
+          assert e["ledgers_left"] >= 2_990_000, e
+          PY
