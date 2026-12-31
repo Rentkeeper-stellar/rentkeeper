@@ -9,7 +9,7 @@ Keep your Soroban contract's state alive.
 
 Rentkeeper watches the storage of your Soroban contracts, tells you which entries are close to being archived, extends them for you before they expire, and restores the ones that already were. You say which contracts and keys matter and how much you are willing to spend; Rentkeeper does the rest.
 
-> **Status:** early, version 0.1 in progress. Every command below works and is covered by tests against a mock RPC; live network testing is next. See the [roadmap](#roadmap).
+> **Status:** early. [v0.1.0](https://github.com/Rentkeeper-stellar/rentkeeper/releases/tag/v0.1.0) is out. Every command below is covered by unit tests against a mock RPC, and CI also runs `status` and a real `extend` against Stellar testnet. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -40,12 +40,18 @@ Each entry is reported as `ok`, `due` (at or under your threshold), `archived` (
 
 ## Install
 
-From source, with Rust 1.87 or newer:
+Download a prebuilt binary for Linux (x86_64) or macOS (Apple Silicon or Intel) from the [releases page](https://github.com/Rentkeeper-stellar/rentkeeper/releases), check it against its `.sha256` file, and put `rentkeeper` on your `PATH`:
 
 ```bash
-git clone https://github.com/rentkeeper-stellar/rentkeeper
-cd rentkeeper
-cargo install --path crates/rentkeeper-cli
+sha256sum -c rentkeeper-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf rentkeeper-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+sudo mv rentkeeper-v0.1.0-x86_64-unknown-linux-gnu/rentkeeper /usr/local/bin/
+```
+
+Or build from source, with Rust 1.87 or newer:
+
+```bash
+cargo install --git https://github.com/Rentkeeper-stellar/rentkeeper --tag v0.1.0 rentkeeper --locked
 ```
 
 ## Quick start
