@@ -2,10 +2,12 @@
 
 ## Install
 
-Rentkeeper needs Rust 1.87 or newer.
+The quickest way is a prebuilt binary. The [releases page](https://github.com/Rentkeeper-stellar/rentkeeper/releases) has one for Linux (x86_64) and macOS (Apple Silicon and Intel), each with a `.sha256` checksum file. Unpack it and put `rentkeeper` on your `PATH`.
+
+To build from source instead, you need Rust 1.87 or newer:
 
 ```bash
-cargo install --git https://github.com/Rentkeeper-stellar/rentkeeper rentkeeper --locked
+cargo install --git https://github.com/Rentkeeper-stellar/rentkeeper --tag v0.1.0 rentkeeper --locked
 rentkeeper --version
 ```
 
